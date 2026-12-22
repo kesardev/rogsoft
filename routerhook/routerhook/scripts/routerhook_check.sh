@@ -203,14 +203,45 @@ if [[ "${routerhook_info_wan}" == "1" ]]; then
     ss_cache=""
     ss_cache_fresh="0"
     if [ -f /tmp/upload/ss_status_front.txt ]; then
-        ss_age=$(( $(date +%s) - $(date -r /tmp/upload/ss_status_front.txt +%s 2>/dev/null) ))
-        if [ "$ss_age" -lt 900 ] 2>/dev/null; then
-            ss_cache=$(cat /tmp/upload/ss_status_front.txt 2>/dev/null)
-            [ -n "$ss_cache" ] && ss_cache_fresh="1"
+        ss_ts=$(date -r /tmp/upload/ss_status_front.txt +%s 2>/dev/null)
+        ss_now=$(date +%s)
+        if [ -n "$ss_ts" ] && [ "$ss_now" -ge "$ss_ts" ] 2>/dev/null; then
+            ss_age=$(( ss_now - ss_ts ))
+            if [ "$ss_age" -lt 3600 ]; then
+                ss_cache=$(cat /tmp/upload/ss_status_front.txt 2>/dev/null)
+                [ -n "$ss_cache" ] && ss_cache_fresh="1"
+            fi
         fi
     fi
+
+    ss_proxy_url() {
+        local p=""
+        p=$(ps w 2>/dev/null | grep 'status-tool serve' | grep -v grep | sed -n 's/.*--foreign-proxy \([^ ]*\).*/\1/p' | head -n1)
+        [ -n "$p" ] || p="socks5://127.0.0.1:23456"
+        echo "$p"
+    }
+
+    # 用 fancyss 自带的 status-tool 做一次即时探测；成功输出耗时(ms)，失败返回非 0
+    ss_probe_once() {
+        local url="$1" seg="$2" out ok ms proxy
+        [ -x /koolshare/bin/status-tool ] || return 1
+        if [ "$seg" = "foreign" ]; then
+            proxy=$(ss_proxy_url)
+            out=$(/koolshare/bin/status-tool once --url "$url" --mode socks5 --proxy "$proxy" --format json --timeout-ms 6000 2>/dev/null)
+        else
+            out=$(/koolshare/bin/status-tool once --url "$url" --mode direct --format json --timeout-ms 6000 2>/dev/null)
+        fi
+        [ -n "$out" ] || return 1
+        ok=$(printf '%s' "$out" | jq -r '.results[0].ok // false' 2>/dev/null)
+        ms=$(printf '%s' "$out" | jq -r '.results[0].elapsed_ms // 0' 2>/dev/null)
+        [ "$ok" = "true" ] || return 1
+        case "$ms" in ''|*[!0-9]*) ms=0 ;; esac
+        echo "$ms"
+        return 0
+    }
+
     ss_report() {
-        local jkey label seg urlkey defurl line url r code t ms
+        local jkey label seg urlkey defurl line url r code t ms proxy
         jkey="$1"; label="$2"; seg="$3"; urlkey="$4"; defurl="$5"
         line=""
         if [ "${ss_cache_fresh}" = "1" ]; then
@@ -224,7 +255,17 @@ if [[ "${routerhook_info_wan}" == "1" ]]; then
         fi
         url=$(dbus get "$urlkey" 2>/dev/null)
         [ -n "$url" ] || url="$defurl"
-        r=$(curl -s -o /dev/null -L -m 6 --connect-timeout 4 -w '%{http_code} %{time_total}' "$url" 2>/dev/null)
+        ms=$(ss_probe_once "$url" "$seg")
+        if [ -n "$ms" ] && [ "$ms" -ge 0 ] 2>/dev/null; then
+            echo ',"'"$jkey"'":"'"$label"' 【'${net_check_time}'】 ✓ '"$ms"' ms"' >>${routerhook_info_text}
+            return 0
+        fi
+        if [ "$seg" = "foreign" ]; then
+            proxy=$(ss_proxy_url)
+            r=$(curl -s -o /dev/null -L -m 6 --connect-timeout 4 --socks5-hostname "${proxy#socks5://}" -w '%{http_code} %{time_total}' "$url" 2>/dev/null)
+        else
+            r=$(curl -s -o /dev/null -L -m 6 --connect-timeout 4 -w '%{http_code} %{time_total}' "$url" 2>/dev/null)
+        fi
         code=${r%% *}
         t=${r##* }
         if [ -n "$code" ] && [ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 400 ] 2>/dev/null; then

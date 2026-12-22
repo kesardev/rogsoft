@@ -1,5 +1,5 @@
 {
-"version":"1.11",
+"version":"1.12",
 "md5":"a4fe2ceedd5c56d9546b4bb8800b67b5",
 "home_url":"Module_routerhook.asp",
 "title":"RouterHook事件回调",
@@ -8,5 +8,5 @@
 "author":"囍冯总囍",
 "link":"https://koolshare.cn/thread-178114-1-1.html",
 "changelog":"",
-"build_date":"2026-11-15_22:22:00"
+"build_date":"2026-12-22_23:05:00"
 }
